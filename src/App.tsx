@@ -3,11 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Search,
   X,
   ClipboardPaste,
+  QrCode,
+  ImageUp,
   ShieldCheck,
   ShieldAlert,
   AlertTriangle,
@@ -27,10 +29,23 @@ import { HistoryView } from './components/HistoryView';
 import { RulesView } from './components/RulesView';
 import { BatchScanModal } from './components/BatchScanModal';
 
+const QRScannerModal = lazy(() =>
+  import('./components/QRScannerModal').then((module) => ({
+    default: module.QRScannerModal,
+  })),
+);
+
 type ViewKey = 'checker' | 'directory' | 'history' | 'rules';
 
 const HISTORY_KEY = 'bankshield_history_v1';
 const BANKS_KEY = 'bankshield_banks_v1';
+
+function findLinks(text: string): string[] {
+  const matches = text.match(
+    /(?:https?:\/\/|www\.)[^\s<>"']+|(?<![@\w.-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s<>"']*)?/gi,
+  ) ?? [];
+  return [...new Set(matches.map((link) => link.replace(/[),.!?;:]+$/g, '')))];
+}
 
 function loadStoredHistory(): CheckResult[] {
   try {
@@ -60,10 +75,15 @@ export default function App() {
   const [history, setHistory] = useState<CheckResult[]>(loadStoredHistory);
   const [inputUrl, setInputUrl] = useState('');
   const [inputError, setInputError] = useState('');
+  const [inputMessage, setInputMessage] = useState('');
+  const [screenshotLinks, setScreenshotLinks] = useState<string[]>([]);
+  const [readingScreenshot, setReadingScreenshot] = useState(false);
   const [activeResult, setActiveResult] = useState<CheckResult | null>(null);
   const [batchOpen, setBatchOpen] = useState(false);
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const screenshotInputRef = useRef<HTMLInputElement>(null);
   const resultAnchorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -101,6 +121,8 @@ export default function App() {
         resultAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
     }
+    setInputMessage('');
+    setScreenshotLinks([]);
   };
 
   const handleFormSubmit = (e: FormEvent) => {
@@ -114,6 +136,8 @@ export default function App() {
       if (clip && clip.trim()) {
         setInputUrl(clip.trim());
         setInputError('');
+        setInputMessage('');
+        setScreenshotLinks([]);
         inputRef.current?.focus();
       }
     } catch {
@@ -121,9 +145,72 @@ export default function App() {
     }
   };
 
+  const handleQRScan = (contents: string) => {
+    const links = findLinks(contents);
+    if (links.length === 0) {
+      setInputError('This QR code did not contain a recognizable link.');
+      setInputMessage('');
+      return;
+    }
+    setInputUrl(links[0]);
+    setInputError('');
+    setInputMessage(
+      links.length === 1
+        ? 'QR link added. Review it and select Check Link to validate.'
+        : `Found ${links.length} links. Select one below, then choose Check Link to validate.`,
+    );
+    setScreenshotLinks(links.length > 1 ? links : []);
+  };
+
+  const handleScreenshot = async (file?: File) => {
+    if (!file) return;
+    setInputError('');
+    setInputMessage('');
+    setScreenshotLinks([]);
+    if (!file.type.startsWith('image/')) {
+      setInputError('Choose an image file containing a WhatsApp screenshot.');
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      setInputError('Choose an image smaller than 15 MB.');
+      return;
+    }
+
+    setReadingScreenshot(true);
+    setInputMessage('Reading screenshot on this device. The first OCR run may take a little longer.');
+    let worker: Awaited<ReturnType<(typeof import('tesseract.js'))['createWorker']>> | undefined;
+    try {
+      const { createWorker } = await import('tesseract.js');
+      worker = await createWorker('eng');
+      const { data } = await worker.recognize(file);
+      const links = findLinks(data.text);
+      setScreenshotLinks(links);
+      if (links.length === 0) {
+        setInputMessage('');
+        setInputError('No recognizable link was found in that screenshot. Try a clearer image.');
+      } else {
+        setInputUrl(links[0]);
+        setInputMessage(
+          links.length === 1
+            ? 'Link found in screenshot. Review it and select Check Link to validate.'
+            : `Found ${links.length} links. Select one below, then choose Check Link to validate.`,
+        );
+      }
+    } catch {
+      setInputMessage('');
+      setInputError('Could not read the screenshot. Try another image.');
+    } finally {
+      if (worker) await worker.terminate();
+      setReadingScreenshot(false);
+      if (screenshotInputRef.current) screenshotInputRef.current.value = '';
+    }
+  };
+
   const handleReset = () => {
     setInputUrl('');
     setInputError('');
+    setInputMessage('');
+    setScreenshotLinks([]);
     setActiveResult(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
     setTimeout(() => inputRef.current?.focus(), 120);
@@ -272,6 +359,8 @@ export default function App() {
                         value={inputUrl}
                         onChange={(e) => {
                           setInputUrl(e.target.value);
+                          setInputMessage('');
+                          setScreenshotLinks([]);
                           if (inputError) setInputError('');
                         }}
                         placeholder="Paste link here — e.g. sbi-bannk.com or hdfcbank-login-secure.xyz"
@@ -285,6 +374,8 @@ export default function App() {
                             type="button"
                             onClick={() => {
                               setInputUrl('');
+                              setInputMessage('');
+                              setScreenshotLinks([]);
                               inputRef.current?.focus();
                             }}
                             aria-label="Clear input"
@@ -315,7 +406,60 @@ export default function App() {
                   {inputError && (
                     <p className="mt-2 text-xs font-medium text-red-300">{inputError}</p>
                   )}
-
+                  {inputMessage && (
+                    <p className="mt-2 text-xs font-medium text-slate-300" role="status">
+                      {inputMessage}
+                    </p>
+                  )}
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setQrScannerOpen(true)}
+                      disabled={readingScreenshot}
+                      className="inline-flex items-center gap-2 rounded-lg border border-slate-500/60 px-3 py-2 text-xs font-medium text-slate-100 hover:bg-white/10"
+                    >
+                      <QrCode className="h-4 w-4" aria-hidden="true" />
+                      Scan QR code
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => screenshotInputRef.current?.click()}
+                      disabled={readingScreenshot}
+                      className="inline-flex items-center gap-2 rounded-lg border border-slate-500/60 px-3 py-2 text-xs font-medium text-slate-100 hover:bg-white/10 disabled:cursor-wait disabled:opacity-60"
+                    >
+                      <ImageUp className="h-4 w-4" aria-hidden="true" />
+                      {readingScreenshot ? 'Reading screenshot…' : 'Upload WhatsApp screenshot'}
+                    </button>
+                    <input
+                      ref={screenshotInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      aria-label="Choose a WhatsApp screenshot"
+                      onChange={(event) => void handleScreenshot(event.target.files?.[0])}
+                    />
+                  </div>
+                  {screenshotLinks.length > 1 && (
+                    <div className="mt-3 flex flex-wrap gap-2" aria-label="Links found in screenshot">
+                      {screenshotLinks.map((link) => (
+                        <button
+                          key={link}
+                          type="button"
+                          onClick={() => setInputUrl(link)}
+                          className={`max-w-full truncate rounded-md border px-2 py-1 font-mono text-xs ${
+                            inputUrl === link
+                              ? 'border-sky-300 bg-sky-300/15 text-sky-100'
+                              : 'border-slate-500/60 text-slate-200 hover:bg-white/10'
+                          }`}
+                        >
+                          {link}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <p className="mt-2 text-xs text-slate-400">
+                    Screenshots are processed on this device. OCR language data may download the first time.
+                  </p>
                 </form>
               </div>
             </section>
@@ -493,6 +637,14 @@ export default function App() {
           });
         }}
       />
+      {qrScannerOpen && (
+        <Suspense fallback={<p className="sr-only">Loading QR scanner…</p>}>
+          <QRScannerModal
+            onClose={() => setQrScannerOpen(false)}
+            onScan={handleQRScan}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
