@@ -120,9 +120,6 @@ Open in browser: `http://127.0.0.1:8000`
 - Direct API with Bank & Cyber Cell to auto-block domains
 - Voice warning in Telugu / Hindi for elders - "Idi fake link, dabbu pothundi"
 
-## 👥 Team
-
-Team for CS04 - Early Warning System for Lookalike Bank Domains
 
 ## 📄 License
 
